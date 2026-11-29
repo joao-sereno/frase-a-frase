@@ -1,13 +1,12 @@
-"""Armazenamento em memória (permitido na Sprint 2; na Sprint 4 vira banco de dados com SQLModel)."""
-from collections import Counter,OrderedDict
+"""Camada de persistência com SQLModel conectada ao banco de dados (Neon/SQLite)."""
+from collections import Counter
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from uuid import uuid4
+
+from sqlmodel import Session, select
 
 from app.auth.security import hash_password
-from app.seed import DEMO_USERS,SEED_EXERCISES,SEED_TOPICS
-
-MAX_GENERATED = 1000
+from app.database import engine
+from app.models import Attempt, Exercise, Topic, User
 
 
 @dataclass(frozen=True)
@@ -18,6 +17,7 @@ class UserRecord:
     hashed_password: str
     role: str
 
+
 @dataclass(frozen=True)
 class TopicRecord:
     id: str
@@ -25,14 +25,16 @@ class TopicRecord:
     description: str
     level: int
 
+
 @dataclass(frozen=True)
 class StoredExercise:
     id: str
     topic_id: str
-    level: str
-    hint:str
+    level: int
+    hint: str
     situation: str
     suggestion: str
+
 
 @dataclass(frozen=True)
 class AttemptRecord:
@@ -48,80 +50,114 @@ class AttemptRecord:
     suggestion: str
     created_at: str
 
-_users_by_id: dict[str, UserRecord] = {}
-_users_by_email: dict[str, UserRecord] = {}
-_topics: dict[str, TopicRecord] = {}
-_seed_exercises: dict[str, StoredExercise] = {}
-_generated_exercises: "OrderedDict[str, StoredExercise]" = OrderedDict()
-_attempts: list[AttemptRecord] = []
 
-def init_demo_data() -> None:
-    """Inicializa tópicos, exercícios base e usuários de demonstração."""
-    for t in SEED_TOPICS:
-        _topics[t["id"]] = TopicRecord(
-            id=t["id"],
-            title=t["title"],
-            description=t["description"],
-            level=t["level"],
-        )
+def _to_user_record(u: User) -> UserRecord:
+    return UserRecord(
+        id=u.id,
+        name=u.name,
+        email=u.email,
+        hashed_password=u.hashed_password,
+        role=u.role,
+    )
 
-    for ex_id, data in SEED_EXERCISES.items():
-        _seed_exercises[ex_id] = StoredExercise(
-            id=ex_id,
-            topic_id=data["topic_id"],
-            level=data["level"],
-            situation=data["situation"],
-            hint=data["hint"],
-            suggestion=data["suggestion"],
-        )
-    for u in DEMO_USERS:
-        email_norm = u["email"].strip().lower()
-        if email_norm not in _users_by_email:
-            record = UserRecord(
-                id=u["id"],
-                name=u["name"],
-                email=email_norm,
-                hashed_password=hash_password(u["password"]),
-                role=u["role"],
-            )
-            _users_by_id[record.id] = record
-            _users_by_email[record.email] = record
 
-#Parte usuário
+def _to_topic_record(t: Topic) -> TopicRecord:
+    return TopicRecord(
+        id=t.id,
+        title=t.title,
+        description=t.description,
+        level=t.level,
+    )
+
+
+def _to_stored_exercise(ex: Exercise) -> StoredExercise:
+    return StoredExercise(
+        id=ex.id,
+        topic_id=ex.topic_id,
+        level=ex.level,
+        hint=ex.hint,
+        situation=ex.situation,
+        suggestion=ex.suggestion,
+    )
+
+
+def _to_attempt_record(a: Attempt) -> AttemptRecord:
+    return AttemptRecord(
+        id=a.id,
+        user_id=a.user_id,
+        user_name=a.user_name,
+        exercise_id=a.exercise_id,
+        topic_id=a.topic_id,
+        situation=a.situation,
+        answer=a.answer,
+        correct=a.correct,
+        feedback=a.feedback,
+        suggestion=a.suggestion,
+        created_at=a.created_at,
+    )
+
+
+# --- Usuários ---
 
 def create_user(name: str, email: str, password: str, role: str = "student") -> UserRecord:
     email_norm = email.strip().lower()
-    if email_norm in _users_by_email:
-        raise ValueError("E-mail já cadastrado!!")
-    record = UserRecord(
-        id=f"user-{uuid4().hex[:8]}",
-        name=name.strip(),
-        email=email_norm,
-        hashed_password=hash_password(password),
-        role=role,
-    )
-    _users_by_id[record.id] = record
-    _users_by_email[record.email] = record
-    return record
+    with Session(engine) as session:
+        existing = session.exec(select(User).where(User.email == email_norm)).first()
+        if existing:
+            raise ValueError("E-mail já cadastrado!!")
+        user = User(
+            name=name.strip(),
+            email=email_norm,
+            hashed_password=hash_password(password),
+            role=role,
+        )
+        session.add(user)
+        session.commit()
+        session.refresh(user)
+        return _to_user_record(user)
+
 
 def get_user_by_email(email: str) -> UserRecord | None:
-    return _users_by_email.get(email.strip().lower())
+    email_norm = email.strip().lower()
+    with Session(engine) as session:
+        user = session.exec(select(User).where(User.email == email_norm)).first()
+        return _to_user_record(user) if user else None
+
 
 def get_user_by_id(user_id: str) -> UserRecord | None:
-    return _users_by_id.get(user_id)
+    with Session(engine) as session:
+        user = session.get(User, user_id)
+        return _to_user_record(user) if user else None
 
-#Parte dos tópicos e exercícios
+
+# --- Tópicos e Exercícios ---
 
 def save_topic(topic_id: str, title: str, description: str, level: int = 1) -> TopicRecord:
-    record = TopicRecord(id=topic_id, title=title, description=description, level=level)
-    _topics[topic_id] = record
-    return record
+    with Session(engine) as session:
+        topic = session.get(Topic, topic_id)
+        if topic:
+            topic.title = title
+            topic.description = description
+            topic.level = level
+        else:
+            topic = Topic(id=topic_id, title=title, description=description, level=level)
+            session.add(topic)
+        session.commit()
+        session.refresh(topic)
+        return _to_topic_record(topic)
+
 
 def list_topics() -> list[TopicRecord]:
-    return list(_topics.values())
+    with Session(engine) as session:
+        topics = session.exec(select(Topic)).all()
+        return [_to_topic_record(t) for t in topics]
+
 
 def get_topic(topic_id: str) -> TopicRecord | None:
-    return _topics.get(topic_id)
+    with Session(engine) as session:
+        topic = session.get(Topic, topic_id)
+        return _to_topic_record(topic) if topic else None
+
 
 def save_exercise(
     exercise_id: str,
@@ -131,25 +167,52 @@ def save_exercise(
     level: int = 1,
     hint: str = "",
 ) -> None:
-    _generated_exercises[exercise_id] = StoredExercise(
-        id=exercise_id,
-        topic_id=topic_id,
-        level=level,
-        situation=situation,
-        hint=hint,
-        suggestion=suggestion,
-    )
-    while len(_generated_exercises) > MAX_GENERATED:
-        _generated_exercises.popitem(last=False)
+    with Session(engine) as session:
+        # Garante que o tópico 'custom' exista caso seja um exercício avulso
+        if not session.get(Topic, topic_id):
+            session.add(
+                Topic(
+                    id=topic_id,
+                    title="Exercícios Personalizados",
+                    description="Exercícios avulsos criados sob demanda.",
+                    level=1,
+                )
+            )
+            session.flush()
+
+        ex = session.get(Exercise, exercise_id)
+        if ex:
+            ex.topic_id = topic_id
+            ex.level = level
+            ex.situation = situation
+            ex.hint = hint
+            ex.suggestion = suggestion
+        else:
+            ex = Exercise(
+                id=exercise_id,
+                topic_id=topic_id,
+                level=level,
+                situation=situation,
+                hint=hint,
+                suggestion=suggestion,
+            )
+            session.add(ex)
+        session.commit()
+
 
 def get_exercise(exercise_id: str) -> StoredExercise | None:
-    return _generated_exercises.get(exercise_id) or _seed_exercises.get(exercise_id)
+    with Session(engine) as session:
+        ex = session.get(Exercise, exercise_id)
+        return _to_stored_exercise(ex) if ex else None
+
 
 def list_exercises_by_topic(topic_id: str) -> list[StoredExercise]:
-    all_exercises = list(_seed_exercises.values()) + list(_generated_exercises.values())
-    return [ex for ex in all_exercises if ex.topic_id == topic_id]
+    with Session(engine) as session:
+        exercises = session.exec(select(Exercise).where(Exercise.topic_id == topic_id)).all()
+        return [_to_stored_exercise(ex) for ex in exercises]
 
-#Tentativas e estatísitcas
+
+# --- Tentativas e Estatísticas ---
 
 def save_attempt(
     user_id: str,
@@ -162,60 +225,63 @@ def save_attempt(
     feedback: str,
     suggestion: str,
 ) -> AttemptRecord:
-    record = AttemptRecord(
-        id=f"att-{uuid4().hex[:8]}",
-        user_id=user_id,
-        user_name=user_name,
-        exercise_id=exercise_id,
-        topic_id=topic_id,
-        situation=situation,
-        answer=answer,
-        correct=correct,
-        feedback=feedback,
-        suggestion=suggestion,
-        created_at=datetime.now(timezone.utc).isoformat(),
-    )
-    _attempts.append(record)
-    return record
+    with Session(engine) as session:
+        attempt = Attempt(
+            user_id=user_id,
+            user_name=user_name,
+            exercise_id=exercise_id,
+            topic_id=topic_id,
+            situation=situation,
+            answer=answer,
+            correct=correct,
+            feedback=feedback,
+            suggestion=suggestion,
+        )
+        session.add(attempt)
+        session.commit()
+        session.refresh(attempt)
+        return _to_attempt_record(attempt)
+
 
 def list_attempts(user_id: str | None = None) -> list[AttemptRecord]:
-    items = _attempts if user_id is None else [a for a in _attempts if a.user_id == user_id]
-    return list(reversed(items))
+    with Session(engine) as session:
+        stmt = select(Attempt).order_by(Attempt.created_at.desc())
+        if user_id is not None:
+            stmt = stmt.where(Attempt.user_id == user_id)
+        items = session.exec(stmt).all()
+        return [_to_attempt_record(a) for a in items]
+
 
 def get_stats(user_id: str | None = None) -> dict:
-    items = _attempts if user_id is None else [a for a in _attempts if a.user_id == user_id]
-    total = len(items)
-    correct_count = sum(1 for a in items if a.correct)
-    incorrect_count = total - correct_count
-    accuracy = round((correct_count/total) * 100, 1) if total > 0 else 0.0
+    with Session(engine) as session:
+        stmt = select(Attempt)
+        if user_id is not None:
+            stmt = stmt.where(Attempt.user_id == user_id)
+        items = session.exec(stmt).all()
 
-    errors_by_topic_counter: Counter[str] = Counter(
-        a.topic_id for a in items if not a.correct
-    )
-    errors_by_topic = []
-    for t_id, err_count in errors_by_topic_counter.most_common():
-        topic = get_topic(t_id)
-        errors_by_topic.append(
-            {
-                "topic_id": t_id,
-                "topic_title": topic.title if topic else t_id,
-                "errors": err_count,
-            }
+        total = len(items)
+        correct_count = sum(1 for a in items if a.correct)
+        incorrect_count = total - correct_count
+        accuracy = round((correct_count / total) * 100, 1) if total > 0 else 0.0
+
+        errors_by_topic_counter: Counter[str] = Counter(
+            a.topic_id for a in items if not a.correct
         )
-    return {
-        "total_attempts": total,
-        "correct_count": correct_count,
-        "incorrect_count": incorrect_count,
-        "accuracy_rate": accuracy,
-        "errors_by_topic": errors_by_topic,
-    }
-init_demo_data()
-    
-#def save_exercise(exercise_id: str, situation: str, suggestion: str) -> None:
-#    _generated[exercise_id] = StoredExercise(situation, suggestion)
-#    while len(_generated) > MAX_GENERATED:
-#        _generated.popitem(last=False)  # descarta o mais antigo
+        errors_by_topic = []
+        for t_id, err_count in errors_by_topic_counter.most_common():
+            topic = session.get(Topic, t_id)
+            errors_by_topic.append(
+                {
+                    "topic_id": t_id,
+                    "topic_title": topic.title if topic else t_id,
+                    "errors": err_count,
+                }
+            )
 
-
-#def get_exercise(exercise_id: str) -> StoredExercise | None:
-#    return _generated.get(exercise_id) or _seed.get(exercise_id)
+        return {
+            "total_attempts": total,
+            "correct_count": correct_count,
+            "incorrect_count": incorrect_count,
+            "accuracy_rate": accuracy,
+            "errors_by_topic": errors_by_topic,
+        }
