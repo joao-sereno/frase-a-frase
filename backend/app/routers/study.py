@@ -1,38 +1,76 @@
+
 from fastapi import APIRouter, Depends, HTTPException
+from sqlmodel import Session
 
 from app import store
 from app.auth.dependencies import get_current_user
-from app.schemas import AttemptOut, ExerciseOut, StatsResponse, TopicDetailOut, TopicOut
-from app.store import UserRecord
+from app.database import get_session
+from app.models import User
+from app.schemas import (
+    AttemptOut,
+    ExerciseOut,
+    StatsResponse,
+    TopicDetailOut,
+    TopicOut,
+)
 
-router = APIRouter(prefix="/api", tags=["Trilhas e Desempenho"])
+
+router = APIRouter(
+    prefix="/api",
+    tags=["Trilhas e Desempenho"],
+)
 
 
-@router.get("/topics", response_model=list[TopicOut], summary="Lista os tópicos/trilhas disponíveis")
-def list_topics(current_user: UserRecord = Depends(get_current_user)) -> list[TopicOut]:
-    topics = store.list_topics()
+@router.get(
+    "/topics",
+    response_model=list[TopicOut],
+    summary="Lista os tópicos/trilhas disponíveis",
+)
+def list_topics(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> list[TopicOut]:
+
+    topics = store.list_topics(session)
+
     return [
         TopicOut(
             id=t.id,
             title=t.title,
             description=t.description,
             level=t.level,
-            exercise_count=len(store.list_exercises_by_topic(t.id)),
+            exercise_count=len(
+                store.list_exercises_by_topic(session, t.id)
+            ),
         )
         for t in topics
     ]
 
 
-@router.get("/topics/{topic_id}", response_model=TopicDetailOut, summary="Retorna um tópico e seus exercícios")
+@router.get(
+    "/topics/{topic_id}",
+    response_model=TopicDetailOut,
+    summary="Retorna um tópico e seus exercícios",
+)
 def get_topic_detail(
     topic_id: str,
-    current_user: UserRecord = Depends(get_current_user),
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
 ) -> TopicDetailOut:
-    topic = store.get_topic(topic_id)
-    if not topic:
-        raise HTTPException(status_code=404, detail="Tópico não encontrado.")
 
-    exercises = store.list_exercises_by_topic(topic_id)
+    topic = store.get_topic(session, topic_id)
+
+    if not topic:
+        raise HTTPException(
+            status_code=404,
+            detail="Tópico não encontrado.",
+        )
+
+    exercises = store.list_exercises_by_topic(
+        session,
+        topic_id,
+    )
+
     return TopicDetailOut(
         id=topic.id,
         title=topic.title,
@@ -51,10 +89,27 @@ def get_topic_detail(
     )
 
 
-@router.get("/attempts", response_model=list[AttemptOut], summary="Lista tentativas (do aluno ou de toda a turma para professor)")
-def list_attempts(current_user: UserRecord = Depends(get_current_user)) -> list[AttemptOut]:
-    filter_user = None if current_user.role == "teacher" else current_user.id
-    attempts = store.list_attempts(user_id=filter_user)
+@router.get(
+    "/attempts",
+    response_model=list[AttemptOut],
+    summary="Lista tentativas (do aluno ou de toda a turma para professor)",
+)
+def list_attempts(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> list[AttemptOut]:
+
+    filter_user = (
+        None
+        if current_user.role == "teacher"
+        else current_user.id
+    )
+
+    attempts = store.list_attempts(
+        session=session,
+        user_id=filter_user,
+    )
+
     return [
         AttemptOut(
             id=a.id,
@@ -73,8 +128,25 @@ def list_attempts(current_user: UserRecord = Depends(get_current_user)) -> list[
     ]
 
 
-@router.get("/stats", response_model=StatsResponse, summary="Estatísticas de acertos e erros por tópico")
-def get_stats(current_user: UserRecord = Depends(get_current_user)) -> StatsResponse:
-    filter_user = None if current_user.role == "teacher" else current_user.id
-    data = store.get_stats(user_id=filter_user)
+@router.get(
+    "/stats",
+    response_model=StatsResponse,
+    summary="Estatísticas de acertos e erros por tópico",
+)
+def get_stats(
+    current_user: User = Depends(get_current_user),
+    session: Session = Depends(get_session),
+) -> StatsResponse:
+
+    filter_user = (
+        None
+        if current_user.role == "teacher"
+        else current_user.id
+    )
+
+    data = store.get_stats(
+        session=session,
+        user_id=filter_user,
+    )
+
     return StatsResponse(**data)
