@@ -61,12 +61,26 @@ Frontend em Next.js integrado à API FastAPI, com autenticação JWT, armazename
 - Configuração da variável `NEXT_PUBLIC_API_URL` para comunicação entre os serviços.
 - Validação da compilação de produção do frontend com `npm run build`.
 
+### Sprint 4 — Persistência em Banco de Dados (PostgreSQL / Neon)
+**Backend e Infraestrutura:**
+- Substituição do armazenamento volátil em memória por persistência relacional utilizando **SQLModel / SQLAlchemy**.
+- Modelagem das entidades `User`, `Topic`, `Exercise` e `Attempt` em `backend/app/models.py` e configuração de sessão/engine em `backend/app/database.py` (com suporte a PostgreSQL em produção e SQLite em desenvolvimento local).
+- Adição do driver `psycopg[binary]` e suporte ao dialeto `postgresql+psycopg`, com `pool_pre_ping=True` para estabilidade de conexão.
+- Injeção de sessões do banco de dados nas rotas de autenticação, geração de exercícios, correção e estatísticas.
+- Criação de testes automatizados de persistência (`backend/teste_persistencia.py`).
+
+**Banco de Dados em Produção e Validação:**
+- Provisionamento e configuração do banco **PostgreSQL gerenciado na nuvem via Neon** (`neondb`).
+- Configuração da variável `DATABASE_URL` no ambiente de produção do **Render** e inicialização automática das tabelas e dados base (`init_db`).
+- Validação completa em produção do fluxo de ponta a ponta (Frontend Vercel → API Render → IA Gemini → PostgreSQL Neon), confirmando a gravação persistente de usuários, trilhas geradas por IA e tentativas dos estudantes.
+
+---
 
 ## Estrutura
 
 ```
 frontend/   Next.js (App Router) + Tailwind CSS
-backend/    FastAPI (a partir da Sprint 2)
+backend/    FastAPI + SQLModel + PostgreSQL (Neon)
 ```
 
 ## Como rodar o frontend
