@@ -8,9 +8,9 @@ Sistema web para praticar a construção de frases em inglês com apoio de IA, v
 
 **Papel da IA:** gerar exercícios de formação de frases em situações do dia a dia, corrigir as respostas do aluno e explicar o erro em português simples. A dificuldade sobe conforme o aluno acerta.
 
-**Estado atual:** Sprint 4 (Integrado em produção com persistência em banco de dados)
+**Estado atual:** Sprint 4 — integração com persistência em banco de dados
 
-Frontend em Next.js integrado à API FastAPI, com autenticação JWT, geração e correção de frases por IA e persistência completa em banco de dados relacional PostgreSQL (Neon) em produção.
+Frontend em Next.js integrado à API FastAPI, com autenticação JWT, geração e correção de frases por IA e persistência relacional com SQLModel, PostgreSQL (Neon) para produção e SQLite para desenvolvimento local.
 
 - **Frontend (Vercel):** https://frase-a-frase-flax.vercel.app
 - **Backend / API (Render):** https://frase-a-frase-api.onrender.com
@@ -74,9 +74,47 @@ Frontend em Next.js integrado à API FastAPI, com autenticação JWT, geração 
 **Banco de Dados em Produção e Validação:**
 - Provisionamento e configuração do banco **PostgreSQL gerenciado na nuvem via Neon** (`neondb`).
 - Configuração da variável `DATABASE_URL` no ambiente de produção do **Render** e inicialização automática das tabelas e dados base (`init_db`).
-- Validação completa em produção do fluxo de ponta a ponta (Frontend Vercel → API Render → IA Gemini → PostgreSQL Neon), confirmando a gravação persistente de usuários, trilhas geradas por IA e tentativas dos estudantes.
+- Validação local da autenticação, consulta de trilhas, persistência de usuários após reinicialização e cálculo de estatísticas com tentativas simuladas. A validação da persistência após reinicialização em produção deve ser realizada separadamente.
 
 ---
+
+## Funcionalidades
+
+| Estudante | Professor |
+| --- | --- |
+| Cadastro e login | Login e acesso à área docente |
+| Consulta de trilhas e exercícios | Geração de novas trilhas com IA |
+| Correção de frases com feedback em português | Consulta dos tópicos disponíveis |
+| Histórico e progresso individual | Painel de tentativas, acertos, erros e taxa de acerto |
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    U[Aluno ou professor] --> F[Next.js / Vercel]
+    F -->|HTTPS / JSON / JWT| B[FastAPI / Render]
+    B --> I[Gemini API]
+    B --> S[Store / SQLModel]
+    S --> D[(PostgreSQL / Neon)]
+```
+
+O frontend consome a API REST, que valida a autenticação e as permissões do usuário. O serviço de IA gera exercícios e avalia respostas. A camada `store.py` realiza as operações de persistência por meio das sessões fornecidas por `get_session`.
+
+### Modelo de dados conceitual
+
+```mermaid
+erDiagram
+    USER ||--o{ ATTEMPT : realiza
+    TOPIC ||--o{ EXERCISE : contem
+    EXERCISE ||--o{ ATTEMPT : recebe
+```
+
+- `User`: identidade, credenciais e perfil do usuário.
+- `Topic`: tópico gramatical da trilha.
+- `Exercise`: situação, dica, nível e sugestão de resposta.
+- `Attempt`: resposta do estudante, resultado da correção e histórico.
+
+O diagrama representa as associações conceituais, não todos os campos e restrições físicas das tabelas.
 
 ## Estrutura
 
@@ -89,7 +127,7 @@ backend/    FastAPI + SQLModel + PostgreSQL (Neon)
 
 ## Como rodar o frontend
 
-Requisitos: Node.js 20 ou superior.
+Requisitos: Node.js 20.9 ou superior.
 
 ```bash
 cd frontend
@@ -114,7 +152,10 @@ API com IA para gerar exercícios de inglês, corrigir frases dos estudantes e p
 
 ```text
 backend/
-  main.py                  app FastAPI, CORS, inicialização do banco/seed e rotas de status
+  main.py                  ponto de entrada compatível com o deploy
+  app/main.py              aplicação FastAPI, CORS e inicialização
+  app/store.py             consultas e operações de persistência com SQLModel
+  app/auth/                autenticação JWT e dependências de acesso
   app/config.py            configurações por variáveis de ambiente (DATABASE_URL, AI_*, JWT_*)
   app/database.py          engine SQLModel/SQLAlchemy, criação de tabelas e seed inicial
   app/models.py            modelos relacionais SQLModel (users, topics, exercises, attempts)
@@ -136,7 +177,30 @@ cp .env.example .env      # edite o .env e coloque a sua chave da IA e segredo J
 uvicorn main:app --reload
 ```
 
-Documentação interativa: `http://localhost:8000/docs`
+### Windows (PowerShell)
+
+A partir da raiz do repositório:
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+Edite o `.env` antes de iniciar a API. Para o frontend, abra outro terminal na raiz do projeto:
+
+```powershell
+cd frontend
+npm install
+Copy-Item .env.example .env.local
+npm run dev
+```
+
+Defina `NEXT_PUBLIC_API_URL=http://localhost:8000` no `.env.local`. Sem uma URL PostgreSQL configurada, utilize o SQLite local. A chave e o modelo da IA são necessários para testar a geração e a correção reais.
+
+Documentação interativa: [http://localhost:8000/docs](http://localhost:8000/docs)
 
 ---
 
@@ -204,16 +268,53 @@ Campos opcionais `situation` e `suggestion` também podem ser enviados para corr
 ```
 
 ### Códigos de erro
-`401` credenciais inválidas, token ausente ou expirado, `422` dados inválidos, `404` exercício desconhecido, `502` falha na IA, `503` chave da IA não configurada.
+`401` credenciais inválidas, token ausente ou expirado, `403` acesso não permitido para o perfil, `422` dados inválidos, `404` exercício desconhecido, `502` falha na IA, `503` chave da IA não configurada.
 
 ---
+
+## Testes e validação
+
+### Teste automatizado de persistência
+
+Execute a partir de `backend/`, utilizando um ambiente de teste local, sem credenciais do banco de produção:
+
+```bash
+python teste_persistencia.py
+```
+
+No Windows, sem ativar o ambiente virtual:
+
+```powershell
+.\.venv\Scripts\python.exe teste_persistencia.py
+```
+
+O teste local realizado na Sprint 4 apresentou duas tentativas simuladas, um acerto, um erro e taxa de acerto de 50%, com a mensagem `TODOS OS TESTES PASSARAM`.
+
+### Roteiro de validação ponta a ponta
+
+1. Criar uma conta de estudante e realizar login.
+2. Consultar uma trilha e responder a um exercício.
+3. Conferir o histórico de tentativas.
+4. Entrar como professor, gerar uma trilha e consultar as estatísticas.
+5. Reiniciar a API e verificar se os usuários, trilhas e tentativas continuam disponíveis.
+6. Repetir em ambiente PostgreSQL de teste para validar a configuração de produção.
+
+Os testes locais com SQLite não substituem a validação do PostgreSQL. As operações reais de IA dependem das credenciais configuradas no servidor.
+
+## Segurança e configuração
+
+- Não versionar arquivos `.env`, chaves de IA, segredos JWT ou credenciais do banco.
+- Utilizar um segredo JWT próprio para cada ambiente.
+- Restringir as origens CORS aos frontends autorizados.
+- As contas de demonstração são destinadas à avaliação acadêmica; não utilizar suas senhas em contas reais.
+- Em uma implantação aberta ao público, restringir a concessão do perfil de professor a usuários autorizados.
 
 ## Hospedagem
 
 ### Render (Backend, plano gratuito)
 - **Root Directory:** `backend`
 - **Build Command:** `pip install -r requirements.txt`
-- **Start Command:** `uvicorn main:app --host 0.0.0.0 --port \$PORT`
+- **Start Command:** `uvicorn main:app --host 0.0.0.0 --port $PORT`
 - **Environment:** `DATABASE_URL`, `AI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`, `JWT_SECRET`, `CORS_ORIGINS`
 
 ### Neon (Banco de Dados PostgreSQL)
